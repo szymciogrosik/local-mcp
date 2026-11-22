@@ -1,4 +1,6 @@
 venv/
 __pycache__/
 .webview_profile/
+.edge_profile/
+.sharepoint_cookies.json
 sync-config.json
