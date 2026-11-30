@@ -49,8 +49,13 @@ if (Test-Path $activateScript) {
 }
 
 Write-Host "Installing dependencies..."
-# Use --disable-pip-version-check to prevent stderr warnings, and 2>&1 to merge any remaining stderr to stdout safely
-& pip install --disable-pip-version-check -r $reqFile 2>&1 | Write-Host
+# Use --disable-pip-version-check to prevent stderr warnings, and only display output if installation fails
+$pipOutput = & pip install --disable-pip-version-check -r $reqFile 2>&1
+if ($LASTEXITCODE -ne 0) {
+    $pipOutput | Write-Host
+    Write-Error "Failed to install dependencies (exit code $LASTEXITCODE)."
+    exit $LASTEXITCODE
+}
 
 Write-Host "Running synchronization..."
 & py $syncScript --host $SharepointHost 2>&1 | Write-Host
