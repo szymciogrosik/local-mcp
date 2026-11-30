@@ -5,7 +5,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 4G
+          memory: 8G
     ports:
       - "8383:8080"
     environment:
