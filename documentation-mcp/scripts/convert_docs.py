@@ -95,11 +95,16 @@ parser.add_argument('--path', required=True, help="Target deliverables root dire
 parser.add_argument('--directory-prefixes', default="", help="Comma-separated folder prefixes (e.g., DD130,D0180). Leave empty for all.")
 parser.add_argument('--extensions', default=".docx,.xlsx,.pptx,.pdf,.csv,.tsv,.json,.html,.xml,.txt,.md,.rtf", help="Comma-separated file extensions to process.")
 parser.add_argument('--outdir', required=True, help="Root output directory for the generated markdown files.")
+parser.add_argument('--max-workers', type=int, default=int(os.environ.get("ETL_MAX_WORKERS", "10")), help="Maximum number of parallel worker processes (default: 10).")
+parser.add_argument('--max-file-size-mb', type=float, default=float(os.environ.get("ETL_MAX_FILE_SIZE_MB", "20")), help="Skip files larger than this size in MB; 0 disables the limit (default: 20).")
 args = parser.parse_args()
 
 DELIVERABLES_DIRS = [args.path]
 OUTPUT_DIR = args.outdir
 SUPPORTED_EXTS = tuple(ext.strip().lower() for ext in args.extensions.split(',') if ext.strip())
+MAX_WORKERS = max(1, min(args.max_workers, os.cpu_count() or 1))
+MAX_FILE_SIZE_MB = max(0.0, args.max_file_size_mb)
+MAX_FILE_SIZE_BYTES = int(MAX_FILE_SIZE_MB * 1024 * 1024)
 
 # Parse directory_prefixes into a lowercase list. If empty, list remains empty.
 if args.directory_prefixes.strip():
@@ -151,6 +156,7 @@ class Stats:
     no_status: int = 0
     errors: int = 0
     skipped: int = 0
+    skipped_too_large: int = 0
     duplicates: int = 0
     warnings: int = 0
     orphans_removed: int = 0
@@ -435,6 +441,18 @@ def process_directory(deliverables_dir: str, stats: Stats, tasks: list[Conversio
                 stats.skipped += 1
                 continue
 
+            if MAX_FILE_SIZE_BYTES > 0:
+                try:
+                    file_size = os.path.getsize(src_path)
+                except OSError:
+                    file_size = 0
+                if file_size > MAX_FILE_SIZE_BYTES:
+                    size_mb = file_size / (1024 * 1024)
+                    print(f"  WARNING: Skipping oversized file ({size_mb:.1f} MB > {MAX_FILE_SIZE_MB:g} MB): {src_path}")
+                    stats.skipped_too_large += 1
+                    stats.warnings += 1
+                    continue
+
             stem = clean_stem(os.path.splitext(filename)[0], current_folder)
             if is_generic_stem(stem, current_folder):
                 discriminator = get_discriminator(src_path, deliverables_dir)
@@ -514,6 +532,7 @@ def _print_summary(stats: Stats) -> None:
         ("  of which no status",   stats.no_status),
         ("Errors",                 stats.errors),
         ("Skipped (deprecated)",   stats.skipped),
+        ("Skipped (too large)",    stats.skipped_too_large),
         ("Duplicate paths resolved", stats.duplicates),
         ("Orphans removed",        stats.orphans_removed),
         ("Warnings",               stats.warnings),
@@ -543,8 +562,8 @@ def main() -> None:
         process_directory(deliverables_dir, stats, tasks)
 
     if tasks:
-        print(f"\nExecution Phase: Converting {len(tasks)} items concurrently...")
-        with concurrent.futures.ProcessPoolExecutor() as executor:
+        print(f"\nExecution Phase: Converting {len(tasks)} items concurrently (max_workers={MAX_WORKERS})...")
+        with concurrent.futures.ProcessPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = {executor.submit(execute_conversion, task): task for task in tasks}
             for future in concurrent.futures.as_completed(futures):
                 res = future.result()
