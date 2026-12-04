@@ -9,6 +9,7 @@ import requests
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SYNC_DIR = os.path.normpath(os.path.join(SCRIPT_DIR, ".."))
 COOKIES_FILE = os.path.join(SYNC_DIR, ".sharepoint_cookies.json")
+PROFILE_DIR = os.path.join(SYNC_DIR, ".webview_profile")
 
 LOGIN_MARKERS = ("/_login", "/_trust", "/adfs", "/login", "/signin", "sso")
 
@@ -178,7 +179,14 @@ def _run_window(site_url: str, window_title: str, timeout: int = 600) -> dict[st
         pass
 
   threading.Thread(target=watchdog, daemon=True).start()
-  webview.start()
+  os.makedirs(PROFILE_DIR, exist_ok=True)
+  # Enable Windows OS primary account SSO (PRT) in WebView2 so Entra ID
+  # Conditional Access recognizes this Intune-managed/compliant device.
+  os.environ.setdefault(
+      "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+      "--enable-features=msSingleSignOnOSForPrimaryAccountIsShared",
+  )
+  webview.start(private_mode=False, storage_path=PROFILE_DIR)
   return state["cookies"]
 
 
