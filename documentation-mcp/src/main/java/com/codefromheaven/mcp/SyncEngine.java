@@ -20,6 +20,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.locks.ReentrantLock;
 
 @Slf4j
 @Configuration
@@ -34,7 +35,10 @@ public class SyncEngine {
     private final PythonEtlService etlService;
     private final VectorDatabaseService vectorDatabaseService;
 
+    private final ReentrantLock syncLock = new ReentrantLock();
     private boolean initialSyncCompleted = false;
+
+    public record SyncResult(boolean success, boolean updated, long durationMs, String message) { }
 
     public List<Document> searchAllStores(SearchRequest request) {
         return vectorDatabaseService.searchAllStores(request);
@@ -42,16 +46,39 @@ public class SyncEngine {
 
     @Scheduled(fixedDelayString = "${config.sync-interval:PT1M}")
     public void evaluateAndSync() {
+        if (!syncLock.tryLock()) {
+            log.info("Sync already in progress, skipping scheduled run.");
+            return;
+        }
+        try {
+            executeSyncInternal();
+        } finally {
+            syncLock.unlock();
+        }
+    }
+
+    public SyncResult triggerManualSync() {
+        log.info("Manual sync requested via API.");
+        syncLock.lock();
+        try {
+            return executeSyncInternal();
+        } finally {
+            syncLock.unlock();
+        }
+    }
+
+    private SyncResult executeSyncInternal() {
+        long startTime = System.currentTimeMillis();
         try {
             AppConfig appConfig = stateService.loadAppConfig();
             if (appConfig == null || appConfig.getSources() == null) {
-                return;
+                return new SyncResult(true, false, System.currentTimeMillis() - startTime, "No sources configured.");
             }
 
             SyncState state = stateService.loadState();
             String currentHash = stateService.getCurrentConfigHash();
             if (currentHash == null) {
-                return;
+                return new SyncResult(true, false, System.currentTimeMillis() - startTime, "Config hash unavailable.");
             }
             boolean configChanged = !currentHash.equals(state.getConfigHash());
 
@@ -71,8 +98,12 @@ public class SyncEngine {
             }
 
             logSyncCompletion(stateUpdated);
+            long durationMs = System.currentTimeMillis() - startTime;
+            String message = stateUpdated ? "Documents updated and indexed." : "All documents are already up to date.";
+            return new SyncResult(true, stateUpdated, durationMs, message);
         } catch (Exception e) {
             log.error("Sync process failed", e);
+            return new SyncResult(false, false, System.currentTimeMillis() - startTime, "Sync failed: " + e.getMessage());
         }
     }
 
