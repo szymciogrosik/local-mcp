@@ -15,7 +15,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -142,5 +145,83 @@ class SyncEngineTest {
         // verify forceReingest is true
         verify(vectorDatabaseService, times(1)).ingestMarkdownIncremental(eq("/tmp/md/sourceHash123"), eq("sourceHash123"), eq(source), eq(200L), eq(true), any(SyncState.class));
         verify(stateService, times(1)).saveState(any(SyncState.class));
+    }
+
+    @Test
+    void triggerManualSync_shouldReturnUpdatedTrueWhenFilesChanged() throws Exception {
+        AppConfig appConfig = new AppConfig();
+        SourceConfig source = new SourceConfig();
+        source.setMountedPath("/test/src");
+        appConfig.setSources(List.of(source));
+
+        SyncState state = new SyncState();
+        state.setConfigHash("hash-same");
+
+        when(stateService.loadAppConfig()).thenReturn(appConfig);
+        when(stateService.loadState()).thenReturn(state);
+        when(stateService.getCurrentConfigHash()).thenReturn("hash-same");
+        when(stateService.calculateSourceHash("/test/src")).thenReturn("sourceHash123");
+        when(stateService.calculateSourceMetadataHash(source)).thenReturn("meta-hash");
+        when(stateService.getDirState(source)).thenReturn(new SyncStateService.DirState(300L, 2));
+        state.getLastSyncEpochPerSource().put("sourceHash123", 200L);
+        state.getLastFileCountPerSource().put("sourceHash123", 2);
+        state.getSourceMetadataHashes().put("sourceHash123", "meta-hash");
+
+        when(vectorDatabaseService.isGlobalStoreInitialized()).thenReturn(true);
+        when(vectorDatabaseService.isQdrantEmpty()).thenReturn(false);
+        when(etlService.runPythonEtl(eq(source), eq("/tmp/md/sourceHash123"), anyString())).thenReturn(true);
+
+        SyncEngine.SyncResult result = syncEngine.triggerManualSync();
+
+        assertTrue(result.success());
+        assertTrue(result.updated());
+        assertTrue(result.durationMs() >= 0);
+        assertEquals("Documents updated and indexed.", result.message());
+    }
+
+    @Test
+    void triggerManualSync_shouldReturnUpdatedFalseWhenNoSourcesConfigured() {
+        when(stateService.loadAppConfig()).thenReturn(null);
+
+        SyncEngine.SyncResult result = syncEngine.triggerManualSync();
+
+        assertTrue(result.success());
+        assertFalse(result.updated());
+        assertEquals("No sources configured.", result.message());
+    }
+
+    @Test
+    void triggerManualSync_shouldReturnFailureResultWhenExceptionOccurs() {
+        when(stateService.loadAppConfig()).thenThrow(new RuntimeException("Disk error"));
+
+        SyncEngine.SyncResult result = syncEngine.triggerManualSync();
+
+        assertFalse(result.success());
+        assertFalse(result.updated());
+        assertTrue(result.message().contains("Disk error"));
+    }
+
+    @Test
+    void evaluateAndSync_shouldSkipWhenManualSyncIsAlreadyRunning() throws Exception {
+        CountDownLatch syncStarted = new CountDownLatch(1);
+        CountDownLatch releaseSync = new CountDownLatch(1);
+
+        when(stateService.loadAppConfig()).thenAnswer(invocation -> {
+            syncStarted.countDown();
+            releaseSync.await(5, TimeUnit.SECONDS);
+            return null;
+        });
+
+        Thread manualThread = new Thread(syncEngine::triggerManualSync);
+        manualThread.start();
+        assertTrue(syncStarted.await(5, TimeUnit.SECONDS));
+
+        // Scheduled run while manual sync holds the lock should skip immediately
+        syncEngine.evaluateAndSync();
+
+        releaseSync.countDown();
+        manualThread.join(5000);
+
+        verify(stateService, times(1)).loadAppConfig();
     }
 }
