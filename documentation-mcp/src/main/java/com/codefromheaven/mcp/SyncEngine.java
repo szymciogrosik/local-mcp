@@ -72,13 +72,13 @@ public class SyncEngine {
         try {
             AppConfig appConfig = stateService.loadAppConfig();
             if (appConfig == null || appConfig.getSources() == null) {
-                return new SyncResult(true, false, System.currentTimeMillis() - startTime, "No sources configured.");
+                return new SyncResult(true, false, System.currentTimeMillis() - startTime, "No sources configured");
             }
 
             SyncState state = stateService.loadState();
             String currentHash = stateService.getCurrentConfigHash();
             if (currentHash == null) {
-                return new SyncResult(true, false, System.currentTimeMillis() - startTime, "Config hash unavailable.");
+                return new SyncResult(true, false, System.currentTimeMillis() - startTime, "Config hash unavailable");
             }
             boolean configChanged = !currentHash.equals(state.getConfigHash());
 
@@ -99,7 +99,7 @@ public class SyncEngine {
 
             logSyncCompletion(stateUpdated);
             long durationMs = System.currentTimeMillis() - startTime;
-            String message = stateUpdated ? "Documents updated and indexed." : "All documents are already up to date.";
+            String message = stateUpdated ? "Documents updated and indexed" : "All documents are already up to date";
             return new SyncResult(true, stateUpdated, durationMs, message);
         } catch (Exception e) {
             log.error("Sync process failed", e);
